@@ -484,3 +484,59 @@ body.reload-mode .preset-btn.active {
     0% { opacity: 1; }
     100% { opacity: 0; }
 }
+
+/* Degraded data source notice */
+.pricing-data-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding: 14px 18px;
+    border-left: 4px solid #d9534f;
+    border-radius: 10px;
+    background: rgba(217, 83, 79, 0.08);
+    color: #7a1c1a;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+.pricing-data-warning div {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.pricing-data-warning code {
+    font-size: 0.75rem;
+    color: #9c2b28;
+    background: transparent;
+    word-break: break-word;
+}
+
+.pricing-data-retry {
+    flex-shrink: 0;
+    padding: 8px 16px;
+    border: none;
+    border-radius: 8px;
+    background: #d9534f;
+    color: #fff;
+    font-weight: 700;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: opacity 0.2s ease;
+}
+
+.pricing-data-retry:hover {
+    opacity: 0.85;
+}
+
+.services-empty {
+    grid-column: 1 / -1;
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--pricing-text);
+    background: var(--pricing-card-bg);
+    border-radius: 15px;
+    border: 1px dashed var(--pricing-glass-border);
+}
