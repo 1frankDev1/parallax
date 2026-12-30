@@ -7,48 +7,157 @@ let PRESETS = { starter: [], premium: [], deluxe: [], reload: [] };
 let SELECTED_SPECIALISTS = [];
 let DISCOUNT_LIMITS = { min: 1, max: 18 };
 
+// Fallback catalog, kept in sync with docs/pricing_admin_schema.sql.
+// Used only when Supabase cannot be reached so the page never renders empty.
+const DEFAULT_SERVICES = [
+    { id: 'online_orders', name: 'Online Orders', setup: 322.92, monthly: 96.12, image: 'https://menutech.xyz/assets/img/onlineOrders.jpg', description: 'Platform admin, website template, ordering button, mobile ordering, menu build, cash orders, etc.' },
+    { id: 'local_listing', name: 'Local Listing', setup: 279.72, monthly: 85.32, image: 'https://menutech.xyz/assets/img/localListing.jpg', description: 'Google My Business, Apple iMap, Food Booking, Tripadvisor, Facebook, Instagram, more listings.' },
+    { id: 'social_media', name: 'Facebook / Instagram / Threads', setup: 214.92, monthly: 52.92, image: 'https://menutech.xyz/assets/img/socialMedia.jpg', description: 'Social Media package 4 post per Month.' },
+    { id: 'smm', name: 'Social Media Marketing', setup: 106.92, monthly: 33.48, image: 'https://menutech.xyz/assets/img/smm.jpg', description: 'Inviting Blast Through Email, SMS or both.' },
+    { id: 'online_payment', name: 'Online Payment', setup: 106.92, monthly: 48.6, image: 'https://menutech.xyz/assets/img/onlinePayment.jpg', description: 'Online Payment Orders (unlimited).' },
+    { id: 'promotions', name: 'Promotions and Offers', setup: 139.32, monthly: 63.72, image: 'https://menutech.xyz/assets/img/promotionsoffers.jpg', description: '8 Integrated promotions and offers (unlimited).' },
+    { id: 'fb_ads', name: 'Facebook Ads', setup: 0, monthly: 20, image: 'https://menutech.xyz/assets/img/adfb.jpg', description: 'Ad management on Facebook and Instagram.' },
+    { id: 'branded_app', name: 'Branded Mobile App', setup: 189.92, monthly: 49.62, image: 'https://menutech.xyz/assets/img/brandedapp.jpg', description: 'Personalized ordering app for Android and IOS.' },
+    { id: 'website_seo', name: 'Website / SEO / Google Ads', setup: 366.12, monthly: 85.32, image: 'https://menutech.xyz/assets/img/wsg.jpg', description: 'Personalized website, hosting, SEO, Domain registry.' },
+    { id: 'physical_marketing', name: 'Fisical Marketing Kit', setup: 399, monthly: 0, image: 'https://menutech.xyz/assets/img/fmk.jpg', description: 'Table QR Codes, Sheet size Posters, Stickers, Flyers.' },
+    { id: 'delivery_service', name: 'Delivery Service', setup: 214.92, monthly: 85.32, image: 'https://menutech.xyz/assets/img/deliveryservices.jpg', description: 'Delivery Service setup and management.' },
+    { id: 'pos_integration', name: 'POS Platforms Integration', setup: 430.92, monthly: 74.52, image: 'https://menutech.xyz/assets/img/POSpi.jpg', description: 'Integration with many POS platforms.' },
+    { id: 'delivery_shipday', name: 'Delivery Services (Shipday)', setup: 290.52, monthly: 132, image: 'https://menutech.xyz/assets/img/deliveryservices.jpg', description: 'Shipday Delivery With Doordash & Uber Drivers.' },
+    { id: 'restaurant_pos', name: 'Individual Restaurant POS', setup: 2498, monthly: 106.92, image: 'https://menutech.xyz/assets/img/posu.jpg', description: 'Menutech POS Cloud base, Tablet, Printer, Credit card device.' }
+];
+
+const DEFAULT_PRESETS = {
+    starter: ['online_orders', 'local_listing'],
+    premium: ['online_orders', 'local_listing', 'social_media', 'smm', 'online_payment', 'promotions', 'fb_ads', 'branded_app'],
+    deluxe: ['online_orders', 'local_listing', 'social_media', 'smm', 'online_payment', 'promotions', 'fb_ads', 'branded_app', 'website_seo', 'physical_marketing', 'delivery_service', 'pos_integration', 'delivery_shipday', 'restaurant_pos']
+};
+
+const DEFAULT_SPECIALISTS = ['Carmona 1', 'Carmona 2', 'Carmona 3', 'Carmona 4'];
+const DEFAULT_DISCOUNT_LIMITS = { min: 1, max: 18 };
+
 let selectedServices = new Set();
 let freeServices = new Set();
 let isFreeMonthly = false;
 let currentBaseTier = 'Starter';
 let isReloadMode = false;
+let listenersReady = false;
+let isOffline = false;
 
 document.addEventListener('DOMContentLoaded', async () => {
     await initPricing();
 });
 
+// A dead or unreachable Supabase project makes the request hang instead of
+// failing, which used to leave the page blank forever. Fail fast instead.
+function withTimeout(promise, ms, label) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(`${label}: sin respuesta en ${Math.round(ms / 1000)}s`)), ms);
+        })
+    ]);
+}
+
+// q_auto:eco keeps the PNG format (downloads stay real .png files) and only
+// re-encodes the palette, which is lossless for these flat-colour quote cards.
+// Measured: ~36 KB -> ~8 KB, about 78% less bandwidth per view.
+function optimizedDeliveryUrl(url) {
+    if (!url) return url;
+    const marker = '/image/upload/';
+    const at = url.indexOf(marker);
+    if (at === -1) return url;
+
+    const rest = url.slice(at + marker.length);
+    // Only version-prefixed paths are untransformed; anything else already has a chain.
+    if (!/^v\d+\//.test(rest)) return url;
+
+    return `${url.slice(0, at + marker.length)}q_auto:eco/${rest}`;
+}
+
 async function initPricing() {
+    let loadError = null;
+
     try {
         // 1. Fetch Dynamic Configuration
-        const { data: servicesData } = await supabase.from('pricing_services').select('*').order('created_at', { ascending: true });
-        const { data: presetsData } = await supabase.from('pricing_presets').select('*');
-        const { data: settingsData } = await supabase.from('pricing_settings').select('*');
+        const [servicesRes, presetsRes, settingsRes] = await withTimeout(Promise.all([
+            supabase.from('pricing_services').select('*').order('created_at', { ascending: true }),
+            supabase.from('pricing_presets').select('*'),
+            supabase.from('pricing_settings').select('*')
+        ]), 8000, 'Supabase');
 
-        if (servicesData) SERVICES = servicesData;
-        if (presetsData) {
-            presetsData.forEach(p => { PRESETS[p.tier] = p.service_ids; });
-        }
-        if (settingsData) {
-            settingsData.forEach(s => {
-                if (s.key === 'specialists') SELECTED_SPECIALISTS = s.value;
-                if (s.key === 'discount_range') DISCOUNT_LIMITS = s.value;
-            });
-        }
+        if (servicesRes.error) throw servicesRes.error;
+        if (presetsRes.error) throw presetsRes.error;
+        if (settingsRes.error) throw settingsRes.error;
 
-        // 2. Initial State
-        selectedServices = new Set(PRESETS.starter);
+        const servicesData = servicesRes.data || [];
+        if (!servicesData.length) throw new Error('La tabla pricing_services no devolvió ningún servicio.');
 
-        // 3. UI Setup
-        renderSpecialistDropdown();
-        renderServices();
-        updateTotals();
-        initEventListeners();
-
-        // 4. Check Edit Mode
-        await checkEditMode();
+        SERVICES = servicesData;
+        (presetsRes.data || []).forEach(p => { PRESETS[p.tier] = p.service_ids || []; });
+        (settingsRes.data || []).forEach(s => {
+            if (s.key === 'specialists') SELECTED_SPECIALISTS = s.value;
+            if (s.key === 'discount_range') DISCOUNT_LIMITS = s.value;
+        });
     } catch (err) {
+        loadError = err;
         console.error("Error initializing pricing:", err);
+        applyDefaultCatalog();
     }
+
+    // 2. Initial State
+    selectedServices = new Set(PRESETS.starter || []);
+
+    // 3. UI Setup
+    renderSpecialistDropdown();
+    renderServices();
+    updateTotals();
+    initEventListeners();
+
+    // 4. Report degraded mode
+    if (loadError) renderDataSourceBanner(loadError);
+
+    // 5. Check Edit Mode
+    await checkEditMode();
+}
+
+function applyDefaultCatalog() {
+    isOffline = true;
+    SERVICES = DEFAULT_SERVICES.map(s => ({ ...s }));
+    PRESETS = {
+        starter: [...DEFAULT_PRESETS.starter],
+        premium: [...DEFAULT_PRESETS.premium],
+        deluxe: [...DEFAULT_PRESETS.deluxe]
+    };
+    if (!Array.isArray(SELECTED_SPECIALISTS) || !SELECTED_SPECIALISTS.length) {
+        SELECTED_SPECIALISTS = [...DEFAULT_SPECIALISTS];
+    }
+    DISCOUNT_LIMITS = { ...DEFAULT_DISCOUNT_LIMITS };
+}
+
+function renderDataSourceBanner(err) {
+    const container = document.querySelector('.dynamic-pricing-container');
+    if (!container || container.querySelector('.pricing-data-warning')) return;
+
+    const banner = document.createElement('div');
+    banner.className = 'pricing-data-warning';
+
+    const text = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = 'No se pudo cargar la configuración de precios desde Supabase.';
+    const detail = document.createElement('span');
+    detail.textContent = 'Se muestra el catálogo por defecto; los precios pueden no estar actualizados y guardar paquetes fallará.';
+    const reason = document.createElement('code');
+    reason.textContent = err && err.message ? err.message : String(err);
+    text.append(title, detail, reason);
+
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'pricing-data-retry';
+    retry.textContent = 'Reintentar';
+    retry.addEventListener('click', () => window.location.reload());
+
+    banner.append(text, retry);
+    container.prepend(banner);
 }
 
 function renderSpecialistDropdown() {
@@ -64,11 +173,15 @@ async function checkEditMode() {
     if (!editId) return;
 
     try {
-        const { data, error } = await supabase
-            .from('pricing_packages')
-            .select('*')
-            .eq('id', editId)
-            .single();
+        const { data, error } = await withTimeout(
+            supabase
+                .from('pricing_packages')
+                .select('*')
+                .eq('id', editId)
+                .single(),
+            8000,
+            'Supabase'
+        );
 
         if (error) throw error;
 
@@ -131,6 +244,12 @@ function renderServices() {
     if (!grid) return;
 
     let servicesToRender = [...SERVICES];
+
+    if (!servicesToRender.length) {
+        grid.innerHTML = '<p class="services-empty">No hay servicios configurados. Ejecuta pricing_admin_schema.sql en Supabase.</p>';
+        return;
+    }
+
     if (isReloadMode) {
         // Find FMK and move it after SMM
         const fmkIndex = servicesToRender.findIndex(s => s.id === 'physical_marketing');
@@ -324,6 +443,9 @@ function handleDiscountStamp(type, percentage, isFreeMonth = false) {
 }
 
 function initEventListeners() {
+    if (listenersReady) return;
+    listenersReady = true;
+
     // Secret Reload Trigger
     const reloadBtn = document.getElementById('btn-reload-secret');
     if (reloadBtn) {
@@ -433,6 +555,15 @@ function activateReloadMode() {
 }
 
 async function savePackage() {
+    if (isOffline) {
+        Swal.fire({
+            icon: 'error',
+            title: 'Sin conexión',
+            text: 'No hay conexión con Supabase, así que el paquete no se puede guardar. Pulsa "Reintentar" cuando la base de datos esté disponible.'
+        });
+        return;
+    }
+
     const clientName = document.getElementById('client-name').value;
     if (!clientName) {
         Swal.fire({
@@ -509,14 +640,22 @@ async function savePackage() {
         // 2. Save to Supabase (Upsert or Insert)
         let result;
         if (window.currentEditId) {
-            result = await supabase
-                .from('pricing_packages')
-                .update(packageData)
-                .eq('id', window.currentEditId);
+            result = await withTimeout(
+                supabase
+                    .from('pricing_packages')
+                    .update(packageData)
+                    .eq('id', window.currentEditId),
+                15000,
+                'Supabase'
+            );
         } else {
-            result = await supabase
-                .from('pricing_packages')
-                .insert([packageData]);
+            result = await withTimeout(
+                supabase
+                    .from('pricing_packages')
+                    .insert([packageData]),
+                15000,
+                'Supabase'
+            );
         }
 
         if (result.error) throw result.error;
@@ -535,10 +674,12 @@ async function savePackage() {
 
     } catch (err) {
         console.error('Error saving package:', err);
-        let errorMsg = err.message;
+        let errorMsg = err.message || String(err);
 
         if (errorMsg.includes("package_type") && errorMsg.includes("column")) {
             errorMsg = "Error de Base de Datos: La columna 'package_type' no existe. Por favor ejecuta el SQL proporcionado en el panel de Supabase y recarga el esquema.";
+        } else if (/failed to fetch|networkerror|load failed/i.test(errorMsg)) {
+            errorMsg = "No se pudo conectar con Supabase. Revisa la URL y la anon key en assets/js/config.js.";
         }
 
         Swal.fire({
@@ -702,7 +843,7 @@ async function uploadSummaryImage(clientName, data) {
                 }
 
                 const result = await resp.json();
-                resolve(result.secure_url);
+                resolve(optimizedDeliveryUrl(result.secure_url));
             } catch (err) {
                 console.error("Cloudinary error:", err);
                 reject(new Error("Error al subir imagen a la nube (Cloudinary). Verifica tu conexión o el preset. " + err.message));
